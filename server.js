@@ -12,21 +12,25 @@ dotenv.config();
 const app = express();
 const __dirname = path.resolve();
 
+// -------------------- STATIC --------------------
 app.use(express.static(path.join(__dirname, "public")));
 
+// -------------------- SESSION --------------------
 app.use(
   session({
-    secret: "chmpcord_secret_123",
+    secret: process.env.SESSION_SECRET || "chmpcord_secret_123",
     resave: false,
     saveUninitialized: true,
   })
 );
 
+// -------------------- ENV VARIABLES --------------------
 const CLIENT_ID = process.env.CLIENT_ID;
 const CLIENT_SECRET = process.env.CLIENT_SECRET;
-const REDIRECT = "http://localhost:3000/auth/callback";
+const REDIRECT =
+  process.env.REDIRECT_URI || "http://localhost:3000/auth/callback";
 
-// ---------- LOGIN ----------
+// -------------------- LOGIN --------------------
 app.get("/login", (req, res) => {
   const url = `https://discord.com/oauth2/authorize?client_id=${CLIENT_ID}&redirect_uri=${encodeURIComponent(
     REDIRECT
@@ -34,7 +38,7 @@ app.get("/login", (req, res) => {
   res.redirect(url);
 });
 
-// ---------- CALLBACK ----------
+// -------------------- OAUTH CALLBACK --------------------
 app.get("/auth/callback", async (req, res) => {
   const code = req.query.code;
 
@@ -51,6 +55,7 @@ app.get("/auth/callback", async (req, res) => {
   });
 
   const token = await tokenReq.json();
+  if (token.error) return res.send("Token hatası!");
 
   const userReq = await fetch("https://discord.com/api/users/@me", {
     headers: { Authorization: `Bearer ${token.access_token}` },
@@ -62,45 +67,48 @@ app.get("/auth/callback", async (req, res) => {
   res.redirect("/panel");
 });
 
-// ---------- PANEL ----------
+// -------------------- PANEL --------------------
 app.get("/panel", (req, res) => {
   if (!req.session.user) return res.redirect("/login");
   res.sendFile(path.join(__dirname, "public", "panel.html"));
 });
 
-// User API
+// -------------------- USER API --------------------
 app.get("/api/user", (req, res) => {
   res.json(req.session.user || null);
 });
 
-// Voice page
+// -------------------- VOICE PAGE --------------------
 app.get("/voice", (req, res) => {
   if (!req.session.user) return res.redirect("/login");
   res.sendFile(path.join(__dirname, "public", "voice.html"));
 });
 
-// Logout
+// -------------------- LOGOUT --------------------
 app.get("/logout", (req, res) => {
   req.session.destroy(() => res.redirect("/login"));
 });
 
-// ---------------- SOCKET.IO ----------------
+// =========================================================
+//                  SOCKET.IO (VOICE + CHANNELS)
+// =========================================================
+
 const server = http.createServer(app);
 const io = new Server(server);
 
 let channels = JSON.parse(fs.readFileSync("channels.json", "utf8"));
 
 io.on("connection", (socket) => {
-  console.log("Kullanıcı bağlandı:", socket.id);
+  console.log("Bir kullanıcı bağlandı:", socket.id);
 
-  // Kanal listesi gönder
+  // Kanal listesini gönder
   socket.emit("channelList", channels);
 
-  // Odaya giriş isteği
+  // Odaya giriş
   socket.on("joinRoom", ({ room, password, user }) => {
     let ch = channels[room];
-    if (!ch) return;
 
+    // şifre kontrolü
     if (ch.password && ch.password !== password) {
       socket.emit("wrongPassword");
       return;
@@ -108,7 +116,6 @@ io.on("connection", (socket) => {
 
     socket.join(room);
 
-    // Kullanıcıyı listeye ekle
     if (!ch.users.find((u) => u.id === user.id)) {
       ch.users.push(user);
     }
@@ -117,22 +124,27 @@ io.on("connection", (socket) => {
     socket.emit("joinedRoom", room);
   });
 
-  // Odayı terk etme
+  // Oda çıkış
   socket.on("leaveRoom", ({ room, user }) => {
     let ch = channels[room];
-    if (!ch) return;
-
     ch.users = ch.users.filter((u) => u.id !== user.id);
+
     socket.leave(room);
     io.emit("channelList", channels);
   });
 
-  // (İleride WebRTC signalling için kullanılabilir)
+  // WebRTC sinyalleşme
   socket.on("signal", (data) => {
     socket.to(data.room).emit("signal", data);
   });
 });
 
-server.listen(3000, () => {
-  console.log("ChmpCord Voice çalışıyor → http://localhost:3000");
+// =========================================================
+//                  RAILWAY PORT AYARI
+// =========================================================
+
+const PORT = process.env.PORT || 3000;
+
+server.listen(PORT, () => {
+  console.log(`ChmpCord Voice çalışıyor → Port: ${PORT}`);
 });
